@@ -6,9 +6,9 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { callerKeyOf, defineFacet, plugin, str } from "@earendil-works/pi-roam/v1";
+import { arr, callerKeyOf, defineFacet, method, obj, plugin, str } from "@earendil-works/pi-roam/v1";
 import { Things, thingServer } from "@earendil-works/pi-roam/v1/server";
-import { FleetNodeKind } from "./contract.ts";
+import { FleetJobKind, FleetNodeKind } from "./contract.ts";
 import { fleetPlugin } from "./plugin.ts";
 
 /** A machine's thing id (a Radius machine or This device). */
@@ -17,6 +17,9 @@ const Machine = fleetPlugin.thingValue(FleetNodeKind, "machine", { version: 1, s
 const Folder = fleetPlugin.thingValue(FleetNodeKind, "folder", { version: 1, schema: str(), empty: "" });
 /** Its display label. */
 const Label = fleetPlugin.thingValue(FleetNodeKind, "label", { version: 1, schema: str(), empty: "" });
+/** A fleet job's command and label. */
+const JobCommand = fleetPlugin.thingValue(FleetJobKind, "job-command", { version: 1, schema: str(), empty: "" });
+const JobLabel = fleetPlugin.thingValue(FleetJobKind, "job-label", { version: 1, schema: str(), empty: "" });
 
 type Json = Record<string, unknown>;
 
@@ -51,6 +54,24 @@ type KeepLike = {
 const MACHINE_INTERFACE = "pi.environments.machine";
 const environments = plugin("pi.environments");
 const MachineConnections = environments.registry<KeepLike, KeepLike>("connections", { version: 1 });
+
+/** The fleet's node registry: every node thing (its id and workspace), kept in a persisted document. */
+const FleetNodesDoc = fleetPlugin.document("nodes", {
+	schema: obj({ nodes: arr(obj({ thing: str(), workspace: str() })) }),
+	version: 1,
+	initial: () => ({ nodes: [] }),
+	persist: true,
+	checkpointWhen: () => true,
+});
+const FleetRegistry = fleetPlugin.local("registry", {
+	version: 1,
+	params: {},
+	members: {
+		nodes: method(obj({}), arr(obj({ thing: str(), workspace: str() }))),
+		add: method(obj({ thing: str(), workspace: str() })),
+		remove: method(obj({ thing: str() })),
+	},
+});
 
 let reachOverride: Reach | undefined;
 
@@ -106,6 +127,27 @@ function appendAudit(action: string, subject: string, detail: string, actor: str
 }
 
 export default defineFacet((host) => {
+	host.serve(FleetRegistry, (_params, self) => {
+		const doc = self.document(FleetNodesDoc);
+		return {
+			nodes: async (_args, _ctx) => doc.value.nodes as Array<{ thing: string; workspace: string }>,
+			add: async ({ thing, workspace }, ctx) => {
+				await doc.change((draft) => {
+					const list = draft.nodes as Array<{ thing: string; workspace: string }>;
+					if (!list.some((n) => n.thing === thing)) list.push({ thing, workspace });
+				}, ctx);
+				return null;
+			},
+			remove: async ({ thing }, ctx) => {
+				await doc.change((draft) => {
+					draft.nodes = (draft.nodes as Array<{ thing: string; workspace: string }>).filter(
+						(n) => n.thing !== thing,
+					);
+				}, ctx);
+				return null;
+			},
+		};
+	});
 	thingServer(host, FleetNodeKind, {
 		values: [Machine, Folder, Label],
 		implement: ({ thing, self, caller }) => {
@@ -113,7 +155,7 @@ export default defineFacet((host) => {
 			const folder = Folder.at(self, thing);
 			const label = Label.at(self, thing);
 			const things = self.get(Things, {});
-			const machineKeep = self.registry(MachineConnections);
+			const machineKeep = reachOverride === undefined ? self.registry(MachineConnections) : undefined;
 			const machineId = () => String(machine.value.value);
 			const folderPath = () => String(folder.value.value);
 			const subject = () => String(label.value.value || machineId());
@@ -122,7 +164,7 @@ export default defineFacet((host) => {
 				return (typeof p.name === "string" && p.name !== "" ? p.name : String(p.kind ?? "unknown")) || "unknown";
 			};
 			const realReach = async (id: string, ctx: unknown): Promise<MachineLike | undefined> => {
-				const keep = machineKeep.value;
+				const keep = machineKeep?.value;
 				if (keep === undefined) return undefined;
 				const workspace = await things.pi({}, ctx as never);
 				const answer = await things.answerOf(
@@ -203,6 +245,90 @@ export default defineFacet((host) => {
 			await Machine.start(thing, input.machine, ctx);
 			await Folder.start(thing, input.folder ?? "", ctx);
 			await Label.start(thing, input.label ?? "", ctx);
+		},
+		/** Registers the new node in the fleet registry, so fleet jobs run on it. */
+		made: async ({ thing, workspace }, ctx) => {
+			await (await ctx.get(FleetRegistry, {})).add({ thing, workspace }, ctx);
+		},
+		deleted: async (thing, ctx) => {
+			await (await ctx.get(FleetRegistry, {})).remove({ thing }, ctx);
+		},
+	});
+	thingServer(host, FleetJobKind, {
+		values: [JobCommand, JobLabel],
+		implement: ({ thing, self, caller }) => {
+			const command = JobCommand.at(self, thing);
+			const jobLabel = JobLabel.at(self, thing);
+			const actor = () => {
+				const p = caller as unknown as { name?: unknown; kind?: unknown };
+				return (typeof p.name === "string" && p.name !== "" ? p.name : String(p.kind ?? "unknown")) || "unknown";
+			};
+			const subject = () => String(jobLabel.value.value || "fleet job");
+			return {
+				command: () => command.value,
+				label: () => jobLabel.value,
+				run: async ({ command: override, timeoutMs }, ctx) => {
+					const cmd = (override ?? String(command.value.value)).trim();
+					if (cmd === "") throw new Error("fleet: the job has no command");
+					const reg = await ctx.get(FleetRegistry, {});
+					const nodes = await reg.nodes({}, ctx);
+					const results: Array<{
+						node: string;
+						name: string;
+						ok: boolean;
+						exitCode: number;
+						output: string;
+						durationMs: number;
+						error?: string;
+					}> = [];
+					for (const n of nodes) {
+						const started = Date.now();
+						let name = n.thing;
+						try {
+							const ref = await ctx.get(FleetNodeKind.contract, {
+								workspace: n.workspace,
+								thing: n.thing,
+							} as never);
+							const nm = (ref as unknown as { label?: { value?: unknown } }).label?.value;
+							if (typeof nm === "string" && nm !== "") name = nm;
+							const runMethod = ref.run;
+							if (runMethod === undefined) throw new Error("fleet: run is not granted on this node");
+							const r = await runMethod({ command: cmd, timeoutMs }, ctx);
+							results.push({
+								node: n.thing,
+								name,
+								ok: r.exitCode === 0,
+								exitCode: r.exitCode,
+								output: r.output,
+								durationMs: r.durationMs,
+							});
+						} catch (e) {
+							const why = e instanceof Error ? e.message : String(e);
+							results.push({
+								node: n.thing,
+								name,
+								ok: false,
+								exitCode: -1,
+								output: "",
+								durationMs: Date.now() - started,
+								error: why.slice(0, 300),
+							});
+						}
+					}
+					const okCount = results.filter((r) => r.ok).length;
+					appendAudit(
+						"fleet.run",
+						subject(),
+						`all nodes (${results.length}) <- ${cmd.replace(/\s+/g, " ").slice(0, 160)} -> ${okCount}/${results.length} ok`,
+						actor(),
+					);
+					return { results, nodeCount: results.length };
+				},
+			};
+		},
+		making: async ({ thing, input }, ctx) => {
+			await JobCommand.start(thing, input.command, ctx);
+			await JobLabel.start(thing, input.label ?? "", ctx);
 		},
 	});
 });

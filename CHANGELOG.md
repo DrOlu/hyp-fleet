@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.0] - 2026-12-23
+
+- **Fleet job** (`hyp.fleet.job`): one command run on every fleet node card — the job's server method lists the
+  registered nodes (the plugin's persisted node registry, kept by the node kind's `made`/`deleted` hooks), calls each
+  node's `run`, returns every node's result (exit code, output, error) and appends a `fleet.run` audit line.
+- **Job view**: label and command, a **Run on all nodes** button, a per-node result list with outputs; Read alone
+  hides the button.
+- Registry, server and page tests for jobs.
+
 ## [0.1.0] - 2026-12-23
 
 - First version: `hyp.fleet.node` kind (state machine/folder/label, make form), server methods `status` and `run`

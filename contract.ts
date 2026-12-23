@@ -1,7 +1,19 @@
 // The fleet node kind (`hyp.fleet.node`): one Pi Roam machine — a Radius machine or This device — that this Pi Roam
 // can reach through the environments plugin's machine connections. Read: status (reachable, platform, home).
 // Operate: run a shell command there. Every run appends a line to the shared audit trail.
-import { bool, editor, type IdOf, int, method, obj, opt, participant, str, viewer } from "@earendil-works/pi-roam/v1";
+import {
+	arr,
+	bool,
+	editor,
+	type IdOf,
+	int,
+	method,
+	obj,
+	opt,
+	participant,
+	str,
+	viewer,
+} from "@earendil-works/pi-roam/v1";
 import { messages } from "./messages.ts";
 import { fleetPlugin } from "./plugin.ts";
 
@@ -41,6 +53,49 @@ export const FleetNodeKind = fleetPlugin.thing("node", {
 		},
 		operate: {
 			label: messages.message("tickOperate"),
+			gives: ["read", "run"],
+			atLeast: participant,
+		},
+	},
+});
+
+/** One node's result in a fleet job run. */
+export const JobNodeResult = obj({
+	node: str(),
+	name: str(),
+	ok: bool(),
+	exitCode: int(),
+	output: str(),
+	durationMs: int(),
+	error: opt(str()),
+});
+
+/** A fleet job run: every node's result. */
+export const JobRun = obj({ results: arr(JobNodeResult), nodeCount: int() });
+
+/** A fleet job: one command to run on every fleet node at its place. The job's own label names it. */
+export const FleetJobView = fleetPlugin.view("job");
+
+export const FleetJobKind = fleetPlugin.thing("job", {
+	version: 1,
+	make: { atLeast: editor },
+	state: { command: str(), label: str() },
+	input: obj({ command: str({ min: 1, max: 8000 }), label: opt(str({ max: 120 })) }),
+	methods: {
+		/** Runs the job's command (or the given one) on every fleet node card; answers every node's result. */
+		run: method(
+			obj({ command: opt(str({ min: 1, max: 8000 })), timeoutMs: opt(int({ min: 1000, max: 600000 })) }),
+			JobRun,
+		),
+	},
+	ticks: {
+		read: {
+			label: messages.message("jobTickRead"),
+			gives: ["command", "label"],
+			atLeast: viewer,
+		},
+		operate: {
+			label: messages.message("jobTickOperate"),
 			gives: ["read", "run"],
 			atLeast: participant,
 		},

@@ -8,8 +8,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
-import { type KindServer, kindServer } from "@earendil-works/pi-roam/v1/testing";
-import { FleetNodeKind } from "../contract.ts";
+import { ids, type KindServer, kindServer } from "@earendil-works/pi-roam/v1/testing";
+import { FleetJobKind, FleetNodeKind } from "../contract.ts";
 import { fleetPlugin } from "../plugin.ts";
 import nodeServer, { type MachineLike, setReachForTests } from "../server.ts";
 
@@ -131,4 +131,78 @@ it("lets a Viewer read status but not run", async () => {
 		const s = await ref.status!({}, ctx);
 		assert.equal(s.ok, true);
 	});
+});
+
+type JobRun = {
+	results: Array<{ name: string; ok: boolean; exitCode: number; output: string; error?: string }>;
+	nodeCount: number;
+};
+const byPlugin = { kind: "plugin", plugin: ids.plugin("hyp.fleet") } as const;
+
+async function jobServer() {
+	return await kindServer({ name: fleetPlugin.name, root: ROOT, server: nodeServer }, FleetJobKind, context);
+}
+
+async function nodeCard(k: KindServer<typeof FleetJobKind>, name: string, label: string) {
+	return await k.things.make(
+		{
+			kind: FleetNodeKind.name,
+			name,
+			workspace: k.pi,
+			input: { machine: "m-1", folder: "/srv", label },
+			by: byPlugin,
+		},
+		context,
+	);
+}
+
+it("a fleet job runs its command on every registered node and reports each result", async () => {
+	const k2 = await jobServer();
+	const ann = await k2.person("Ann");
+	const nodeA = await nodeCard(k2, "node-a", "Node A");
+	const nodeB = await nodeCard(k2, "node-b", "Node B");
+	await k2.role(k2.pi, nodeA, { kind: "person", person: ann.person }, "participant");
+	await k2.role(k2.pi, nodeB, { kind: "person", person: ann.person }, "participant");
+	const job = await k2.thingIn(k2.pi, "job", { command: "uname", label: "All nodes" });
+	let run: JobRun | undefined;
+	await k2.holding(ann, k2.pi, job, async (ref, ctx) => {
+		run = (await ref.run!({}, ctx)) as JobRun;
+	});
+	k2.close();
+	assert.equal(run?.nodeCount, 2);
+	assert.deepEqual((run?.results ?? []).map((r) => r.name).sort(), ["Node A", "Node B"]);
+	assert.ok((run?.results ?? []).every((r) => r.ok && r.exitCode === 0 && r.output === "ran: uname\n"));
+	const lines = readFileSync(auditFile, "utf8").trim().split("\n");
+	const e = JSON.parse(lines[lines.length - 1] ?? "{}") as Entry;
+	assert.equal(e.action, "fleet.run");
+	assert.equal(e.subject, "All nodes");
+	assert.match(e.detail, /all nodes \(2\) <- uname -> 2\/2 ok/);
+});
+
+it("a fleet job command override runs instead of the job command and reports a non-zero exit", async () => {
+	const k2 = await jobServer();
+	const ann = await k2.person("Ann");
+	const nodeA = await nodeCard(k2, "node-a", "Node A");
+	await k2.role(k2.pi, nodeA, { kind: "person", person: ann.person }, "participant");
+	const job = await k2.thingIn(k2.pi, "job", { command: "uname", label: "All nodes" });
+	let run: JobRun | undefined;
+	await k2.holding(ann, k2.pi, job, async (ref, ctx) => {
+		run = (await ref.run!({ command: "false" }, ctx)) as JobRun;
+	});
+	k2.close();
+	assert.equal(run?.results[0]?.ok, false);
+	assert.equal(run?.results[0]?.exitCode, 2);
+});
+
+it("a fleet job with no node cards runs on nothing and answers an empty run", async () => {
+	const k2 = await jobServer();
+	const ann = await k2.person("Ann");
+	const job = await k2.thingIn(k2.pi, "job", { command: "uname", label: "Nobody" });
+	let run: JobRun | undefined;
+	await k2.holding(ann, k2.pi, job, async (ref, ctx) => {
+		run = (await ref.run!({}, ctx)) as JobRun;
+	});
+	k2.close();
+	assert.equal(run?.nodeCount, 0);
+	assert.deepEqual(run?.results, []);
 });
