@@ -6,9 +6,8 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { defineFacet, str } from "@earendil-works/pi-roam/v1";
+import { callerKeyOf, defineFacet, plugin, str } from "@earendil-works/pi-roam/v1";
 import { Things, thingServer } from "@earendil-works/pi-roam/v1/server";
-import { MachineConnections, reachMachine } from "@earendil-works/pi-roam/v1/server/environments";
 import { FleetNodeKind } from "./contract.ts";
 import { fleetPlugin } from "./plugin.ts";
 
@@ -31,6 +30,27 @@ export type MachineLike = {
 };
 
 type Reach = (machine: string, ctx: unknown) => Promise<MachineLike | undefined>;
+
+type HostLike = {
+	platform: string;
+	home: string;
+	env: {
+		exec(
+			command: string,
+			options: { cwd?: unknown; timeout?: number; onOutput?: (text: string) => void },
+			context: unknown,
+		): Promise<{ ok: true; value: { exitCode: number } } | { ok: false; error: { message?: string } }>;
+	};
+};
+type KeepLike = {
+	reach(machine: unknown, kind: unknown, context: unknown): Promise<HostLike | undefined>;
+	status(machine: unknown): string;
+};
+
+/** The environments machine interface's name, and its machine connections registry (shared by name and version). */
+const MACHINE_INTERFACE = "pi.environments.machine";
+const environments = plugin("pi.environments");
+const MachineConnections = environments.registry<KeepLike, KeepLike>("connections", { version: 1 });
 
 let reachOverride: Reach | undefined;
 
@@ -92,6 +112,8 @@ export default defineFacet((host) => {
 			const machine = Machine.at(self, thing);
 			const folder = Folder.at(self, thing);
 			const label = Label.at(self, thing);
+			const things = self.get(Things, {});
+			const machineKeep = self.registry(MachineConnections);
 			const machineId = () => String(machine.value.value);
 			const folderPath = () => String(folder.value.value);
 			const subject = () => String(label.value.value || machineId());
@@ -100,11 +122,16 @@ export default defineFacet((host) => {
 				return (typeof p.name === "string" && p.name !== "" ? p.name : String(p.kind ?? "unknown")) || "unknown";
 			};
 			const realReach = async (id: string, ctx: unknown): Promise<MachineLike | undefined> => {
-				const things = self.get(Things, {});
-				const keep = self.registry(MachineConnections).value;
+				const keep = machineKeep.value;
 				if (keep === undefined) return undefined;
 				const workspace = await things.pi({}, ctx as never);
-				const host = await reachMachine(things, keep, workspace as never, id as never, ctx as never);
+				const answer = await things.answerOf(
+					{ workspace, thing: id as never, callerKey: callerKeyOf({ kind: "server" } as never) },
+					ctx as never,
+				);
+				if (answer === null) return undefined;
+				if (answer.kind !== MACHINE_INTERFACE && answer.implements !== MACHINE_INTERFACE) return undefined;
+				const host = await keep.reach(id, answer.kind, ctx);
 				if (host === undefined) return undefined;
 				return {
 					platform: host.platform,
