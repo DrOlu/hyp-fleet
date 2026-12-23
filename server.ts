@@ -210,6 +210,7 @@ export default defineFacet((host) => {
 				},
 				run: async ({ command, cwd, timeoutMs }, ctx) => {
 					const id = machineId();
+					if (command.trim() === "") throw new Error("fleet: the command is empty");
 					const at = (cwd ?? "").trim() !== "" ? (cwd as string) : folderPath();
 					const started = Date.now();
 					let output = "";
@@ -231,7 +232,8 @@ export default defineFacet((host) => {
 						);
 						const durationMs = Date.now() - started;
 						appendAudit("fleet.run", subject(), `${oneLine} -> exit ${res.exitCode}`, actor());
-						return { exitCode: res.exitCode, output: output.slice(0, 20000), durationMs };
+						// Keep the tail: the end of a long output holds the exit lines and the error, not its head.
+						return { exitCode: res.exitCode, output: output.slice(-20000), durationMs };
 					} catch (e) {
 						const why = e instanceof Error ? e.message : String(e);
 						appendAudit("fleet.run", subject(), `${oneLine} -> failed: ${why.slice(0, 160)}`, actor());

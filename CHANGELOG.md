@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.1] - 2026-12-23
+
+- **Audit fixes**: a node `run` keeps the **tail** (last 20 000 characters) of a long output instead of its head, and
+  rejects a whitespace-only command before touching the machine.
+- Tests: tail truncation, empty command rejection.
+
 ## [0.2.0] - 2026-12-23
 
 - **Fleet job** (`hyp.fleet.job`): one command run on every fleet node card — the job's server method lists the

@@ -26,6 +26,10 @@ const fakeHost = (machine: string): MachineLike | undefined => {
 		home: "/home/test",
 		exec: async (command, options) => {
 			calls.push({ command, cwd: options.cwd, timeout: options.timeout });
+			if (command === "big") {
+				options.onOutput?.(`${"x".repeat(30000)}TAIL`);
+				return { exitCode: 0, output: "" };
+			}
 			const out = `ran: ${command}\n`;
 			options.onOutput?.(out);
 			return { exitCode: command === "false" ? 2 : 0, output: out };
@@ -120,6 +124,16 @@ it("an unreachable machine fails the run and audits the failure", async () => {
 	});
 	const e = JSON.parse(readFileSync(auditFile, "utf8").trim()) as Entry;
 	assert.match(e.detail, /ls -> failed: fleet: machine missing can.t be reached/);
+});
+
+it("keeps the tail of a long command output and rejects an empty command", async () => {
+	const { ann, node } = await participant();
+	await k.holding(ann, k.pi, node, async (ref, ctx) => {
+		const r = await ref.run!({ command: "big" }, ctx);
+		assert.equal(r.output.length, 20000);
+		assert.ok(r.output.endsWith("TAIL"));
+		await assert.rejects(() => ref.run!({ command: "   " }, ctx), /fleet: the command is empty/);
+	});
 });
 
 it("lets a Viewer read status but not run", async () => {
