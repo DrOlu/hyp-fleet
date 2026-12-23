@@ -1,0 +1,181 @@
+// The fleet node kind on the server: reach a machine through the environments plugin's machine connections (a Radius
+// machine or This device), answer its platform and home folder, and run a shell command there.
+// Every run appends one line to the shared audit trail (the record.py / hyp.audit-trail hash-chained events.jsonl;
+// OLU_AUDIT_EVENTS overrides the path; best-effort, never fails the run).
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { defineFacet, str } from "@earendil-works/pi-roam/v1";
+import { Things, thingServer } from "@earendil-works/pi-roam/v1/server";
+import { MachineConnections, reachMachine } from "@earendil-works/pi-roam/v1/server/environments";
+import { FleetNodeKind } from "./contract.ts";
+import { fleetPlugin } from "./plugin.ts";
+
+/** A machine's thing id (a Radius machine or This device). */
+const Machine = fleetPlugin.thingValue(FleetNodeKind, "machine", { version: 1, schema: str(), empty: "" });
+/** Its default working folder. */
+const Folder = fleetPlugin.thingValue(FleetNodeKind, "folder", { version: 1, schema: str(), empty: "" });
+/** Its display label. */
+const Label = fleetPlugin.thingValue(FleetNodeKind, "label", { version: 1, schema: str(), empty: "" });
+
+type Json = Record<string, unknown>;
+
+export type MachineRunOptions = { cwd?: string; timeout?: number; onOutput?: (text: string) => void };
+
+/** What the server needs of a reached machine: its platform, home folder and a command runner. */
+export type MachineLike = {
+	platform: string;
+	home: string;
+	exec(command: string, options: MachineRunOptions, ctx: unknown): Promise<{ exitCode: number; output: string }>;
+};
+
+type Reach = (machine: string, ctx: unknown) => Promise<MachineLike | undefined>;
+
+let reachOverride: Reach | undefined;
+
+/** Tests: replace the environments machine reach with a fake host (undefined restores the real one). */
+export function setReachForTests(reach: Reach | undefined): void {
+	reachOverride = reach;
+}
+
+// ------------------------------------------------------------------ the shared audit trail (hash-chained JSONL)
+
+const GENESIS = "0".repeat(64);
+
+function auditPath(): string {
+	return process.env.OLU_AUDIT_EVENTS ?? join(homedir(), ".config", "pi", "hyp-audit", "events.jsonl");
+}
+
+/** sha256 over prev + the entry's fields — the `record.py` / `hyp.audit-trail` formula. */
+function hashOf(
+	prev: string,
+	e: { seq: number; at: number; actor: string; action: string; subject: string; detail: string },
+): string {
+	const body = [prev, e.seq, e.at, e.actor, e.action, e.subject, e.detail].join("\n");
+	return createHash("sha256").update(body).digest("hex");
+}
+
+/** Appends one chained entry; best-effort (an audit write never fails the run). */
+function appendAudit(action: string, subject: string, detail: string, actor: string): void {
+	try {
+		const path = auditPath();
+		mkdirSync(dirname(path), { recursive: true });
+		let prev = GENESIS;
+		let seq = 0;
+		if (existsSync(path)) {
+			const lines = readFileSync(path, "utf8")
+				.split("\n")
+				.filter((l) => l.trim() !== "");
+			const last = lines[lines.length - 1];
+			if (last !== undefined) {
+				try {
+					const j = JSON.parse(last) as Json;
+					seq = Number(j.seq ?? 0);
+					prev = String(j.hash ?? GENESIS);
+				} catch {
+					// unreadable last line: continue the numbering it would have had
+				}
+			}
+		}
+		const e = { seq: seq + 1, at: Date.now(), actor, action, subject, detail };
+		appendFileSync(path, `${JSON.stringify({ ...e, prev, hash: hashOf(prev, e) })}\n`);
+	} catch {
+		// the audit is best-effort: a run must not fail because of it
+	}
+}
+
+export default defineFacet((host) => {
+	thingServer(host, FleetNodeKind, {
+		values: [Machine, Folder, Label],
+		implement: ({ thing, self, caller }) => {
+			const machine = Machine.at(self, thing);
+			const folder = Folder.at(self, thing);
+			const label = Label.at(self, thing);
+			const machineId = () => String(machine.value.value);
+			const folderPath = () => String(folder.value.value);
+			const subject = () => String(label.value.value || machineId());
+			const actor = () => {
+				const p = caller as unknown as { name?: unknown; kind?: unknown };
+				return (typeof p.name === "string" && p.name !== "" ? p.name : String(p.kind ?? "unknown")) || "unknown";
+			};
+			const realReach = async (id: string, ctx: unknown): Promise<MachineLike | undefined> => {
+				const things = self.get(Things, {});
+				const keep = self.registry(MachineConnections).value;
+				if (keep === undefined) return undefined;
+				const workspace = await things.pi({}, ctx as never);
+				const host = await reachMachine(things, keep, workspace as never, id as never, ctx as never);
+				if (host === undefined) return undefined;
+				return {
+					platform: host.platform,
+					home: String(host.home),
+					exec: async (command, options, c) => {
+						let out = "";
+						const res = await host.env.exec(
+							command,
+							{
+								cwd: options.cwd as never,
+								timeout: options.timeout,
+								onOutput: (text: string) => {
+									out += text;
+									options.onOutput?.(text);
+								},
+							},
+							c as never,
+						);
+						if (!res.ok) throw new Error(res.error.message ?? "fleet: command failed");
+						return { exitCode: res.value.exitCode, output: out };
+					},
+				};
+			};
+			const reach = (id: string, ctx: unknown) => (reachOverride ?? realReach)(id, ctx);
+			return {
+				machine: () => machine.value,
+				folder: () => folder.value,
+				label: () => label.value,
+				status: async (_args, ctx) => {
+					const id = machineId();
+					const at = await reach(id, ctx);
+					if (at === undefined) throw new Error(`fleet: machine ${id} can't be reached`);
+					return { ok: true, platform: at.platform, home: at.home };
+				},
+				run: async ({ command, cwd, timeoutMs }, ctx) => {
+					const id = machineId();
+					const at = (cwd ?? "").trim() !== "" ? (cwd as string) : folderPath();
+					const started = Date.now();
+					let output = "";
+					const oneLine = command.replace(/\s+/g, " ").slice(0, 160);
+					try {
+						const host = await reach(id, ctx);
+						if (host === undefined) throw new Error(`fleet: machine ${id} can't be reached`);
+						const res = await host.exec(
+							command,
+							{
+								cwd: at === "" ? undefined : at,
+								timeout: timeoutMs ?? 60000,
+								onOutput: (text) => {
+									output += text;
+									if (output.length > 60000) output = output.slice(-60000);
+								},
+							},
+							ctx,
+						);
+						const durationMs = Date.now() - started;
+						appendAudit("fleet.run", subject(), `${oneLine} -> exit ${res.exitCode}`, actor());
+						return { exitCode: res.exitCode, output: output.slice(0, 20000), durationMs };
+					} catch (e) {
+						const why = e instanceof Error ? e.message : String(e);
+						appendAudit("fleet.run", subject(), `${oneLine} -> failed: ${why.slice(0, 160)}`, actor());
+						throw e;
+					}
+				},
+			};
+		},
+		/** A new node's machine, folder and label, before the commit that makes it; a throw makes nothing. */
+		making: async ({ thing, input }, ctx) => {
+			await Machine.start(thing, input.machine, ctx);
+			await Folder.start(thing, input.folder ?? "", ctx);
+			await Label.start(thing, input.label ?? "", ctx);
+		},
+	});
+});
