@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.4] - 2026-12-24
+
+- Version metadata: `plugin.json` and `package.json` now both read 0.2.4 (0.2.3 left `plugin.json` at 0.2.2). No behavior change beyond workspace-scoped jobs in 0.2.3.
+
 ## [0.2.3] - 2026-12-24
 
 - **Jobs are scoped to their own place**: a fleet job now remembers the workspace it was made in and `run` only runs its

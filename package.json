@@ -1,6 +1,6 @@
 {
 	"name": "hyp-fleet",
-	"version": "0.2.3",
+	"version": "0.2.4",
 	"description": "Pi Roam fleet plugin: one card per Pi Roam machine (Radius machine or This device) — reachability, run a command remotely, audit every dispatch",
 	"keywords": [
 		"pi-roam",
