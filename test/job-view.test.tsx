@@ -21,6 +21,7 @@ let page: PageStandIns;
 beforeEach(async () => {
 	const command = standInValue<string>("uname -a");
 	const label = standInValue<string>("All nodes");
+	const home = standInValue<string>(pi);
 	page = await pageStandIns(
 		{
 			tree: {
@@ -33,6 +34,7 @@ beforeEach(async () => {
 				standIn(FleetJobKind, ({ self }) => ({
 					command: () => command.watch(self),
 					label: () => label.watch(self),
+					home: home.watch(self),
 					run: async () => ({
 						nodeCount: 2,
 						results: [

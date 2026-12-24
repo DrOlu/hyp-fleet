@@ -20,6 +20,7 @@ const Label = fleetPlugin.thingValue(FleetNodeKind, "label", { version: 1, schem
 /** A fleet job's command and label. */
 const JobCommand = fleetPlugin.thingValue(FleetJobKind, "job-command", { version: 1, schema: str(), empty: "" });
 const JobLabel = fleetPlugin.thingValue(FleetJobKind, "job-label", { version: 1, schema: str(), empty: "" });
+const JobHome = fleetPlugin.thingValue(FleetJobKind, "job-home", { version: 1, schema: str(), empty: "" });
 
 type Json = Record<string, unknown>;
 
@@ -257,10 +258,11 @@ export default defineFacet((host) => {
 		},
 	});
 	thingServer(host, FleetJobKind, {
-		values: [JobCommand, JobLabel],
+		values: [JobCommand, JobLabel, JobHome],
 		implement: ({ thing, self, caller }) => {
 			const command = JobCommand.at(self, thing);
 			const jobLabel = JobLabel.at(self, thing);
+			const jobHome = JobHome.at(self, thing);
 			const actor = () => {
 				const p = caller as unknown as { name?: unknown; kind?: unknown };
 				return (typeof p.name === "string" && p.name !== "" ? p.name : String(p.kind ?? "unknown")) || "unknown";
@@ -269,11 +271,15 @@ export default defineFacet((host) => {
 			return {
 				command: () => command.value,
 				label: () => jobLabel.value,
+				home: jobHome.value,
 				run: async ({ command: override, timeoutMs }, ctx) => {
 					const cmd = (override ?? String(command.value.value)).trim();
 					if (cmd === "") throw new Error("fleet: the job has no command");
 					const reg = await ctx.get(FleetRegistry, {});
-					const nodes = await reg.nodes({}, ctx);
+					const ownWorkspace = String(jobHome.value.value);
+					const allNodes = await reg.nodes({}, ctx);
+					// A job runs on the fleet nodes at its own place; a legacy job with no place runs on all.
+					const nodes = ownWorkspace === "" ? allNodes : allNodes.filter((n) => n.workspace === ownWorkspace);
 					const results: Array<{
 						node: string;
 						name: string;
@@ -328,9 +334,10 @@ export default defineFacet((host) => {
 				},
 			};
 		},
-		making: async ({ thing, input }, ctx) => {
+		making: async ({ thing, workspace, input }, ctx) => {
 			await JobCommand.start(thing, input.command, ctx);
 			await JobLabel.start(thing, input.label ?? "", ctx);
+			await JobHome.start(thing, workspace, ctx);
 		},
 	});
 });

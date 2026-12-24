@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.3] - 2026-12-24
+
+- **Jobs are scoped to their own place**: a fleet job now remembers the workspace it was made in and `run` only runs its
+  registered node cards that live in that same workspace. So a WemaBank job runs the WEMA nodes and never tries a card
+  in Hyperspace (which a WemaBank-only Admin could not reach). Legacy jobs with no remembered place keep running on all
+  nodes.
+- Test: a job skips a node card that lives in another workspace.
+
 ## [0.2.2] - 2026-12-24
 
 - **Check feedback**: the Node view shows "Checking the machine…" and a pending Check button while a check runs, and a

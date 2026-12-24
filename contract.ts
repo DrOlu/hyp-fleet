@@ -79,7 +79,7 @@ export const FleetJobView = fleetPlugin.view("job");
 export const FleetJobKind = fleetPlugin.thing("job", {
 	version: 1,
 	make: { atLeast: editor },
-	state: { command: str(), label: str() },
+	state: { command: str(), label: str(), home: str() },
 	input: obj({ command: str({ min: 1, max: 8000 }), label: opt(str({ max: 120 })) }),
 	methods: {
 		/** Runs the job's command (or the given one) on every fleet node card; answers every node's result. */

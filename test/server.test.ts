@@ -193,6 +193,36 @@ it("a fleet job runs its command on every registered node and reports each resul
 	assert.match(e.detail, /all nodes \(2\) <- uname -> 2\/2 ok/);
 });
 
+it("a fleet job runs only on the nodes at its own place, not nodes in another workspace", async () => {
+	const k2 = await jobServer();
+	const ann = await k2.person("Ann");
+	const here = await nodeCard(k2, "node-here", "Here");
+	const other = await k2.workspace("01a2aaaa-0000-7000-8000-000000000002" as never);
+	const there = await k2.things.make(
+		{
+			kind: FleetNodeKind.name,
+			name: "node-there",
+			workspace: other,
+			input: { machine: "m-1", folder: "/srv", label: "There" },
+			by: byPlugin,
+		},
+		context,
+	);
+	await k2.role(k2.pi, here, { kind: "person", person: ann.person }, "participant");
+	await k2.role(other, there, { kind: "person", person: ann.person }, "participant");
+	const job = await k2.thingIn(k2.pi, "job", { command: "uname", label: "Here only" });
+	let run: JobRun | undefined;
+	await k2.holding(ann, k2.pi, job, async (ref, ctx) => {
+		run = (await ref.run!({}, ctx)) as JobRun;
+	});
+	k2.close();
+	assert.equal(run?.nodeCount, 1);
+	assert.deepEqual(
+		(run?.results ?? []).map((r) => r.name),
+		["Here"],
+	);
+});
+
 it("a fleet job command override runs instead of the job command and reports a non-zero exit", async () => {
 	const k2 = await jobServer();
 	const ann = await k2.person("Ann");
