@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2] - 2026-12-24
+
+- **Check feedback**: the Node view shows "Checking the machine…" and a pending Check button while a check runs, and a
+  "checked at HH:MM:SS" line afterwards — previously a re-check of an already-reachable node looked like nothing
+  happened.
+- Page test: Check refreshes the status and shows the checked time.
+
 ## [0.2.1] - 2026-12-23
 
 - **Audit fixes**: a node `run` keeps the **tail** (last 20 000 characters) of a long output instead of its head, and

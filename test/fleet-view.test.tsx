@@ -61,6 +61,13 @@ it("shows the label, machine id, folder and reachable status", async () => {
 	assert.deepEqual(page.errors, []);
 });
 
+it("Check refreshes the status and shows the checked time", async () => {
+	await page.user.click(await page.screen.findByRole("button", { name: "Check" }));
+	await page.screen.findByText(/checked at/);
+	await page.screen.findByText("reachable · posix · /home/test");
+	assert.deepEqual(page.errors, []);
+});
+
 it("runs a command and shows the exit code and output", async () => {
 	const input = await page.screen.findByPlaceholderText("command to run on this machine");
 	await page.user.type(input, "uname -a");

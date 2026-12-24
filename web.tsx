@@ -117,13 +117,18 @@ function NodeScreen({ held }: ThingViewProps<typeof FleetNodeKind, ["machine", "
 	const { t } = useMessages(messages);
 	const [status, setStatus] = useState<StatusT | null>(null);
 	const [statusError, setStatusError] = useState<string | null>(null);
+	const [checking, setChecking] = useState(false);
+	const [checkedAt, setCheckedAt] = useState<string | null>(null);
 	const [command, setCommand] = useState("");
 	const [result, setResult] = useState<RunT | null>(null);
 	const [runError, setRunError] = useState<string | null>(null);
 
 	const loadStatus = async () => {
 		if (read === undefined) return;
+		setChecking(true);
 		const s = await action.overlap((ctx) => read.status({}, ctx));
+		setChecking(false);
+		setCheckedAt(new Date().toLocaleTimeString());
 		if (s.kind === "done") {
 			setStatus(s.value as StatusT);
 			setStatusError(null);
@@ -152,14 +157,17 @@ function NodeScreen({ held }: ThingViewProps<typeof FleetNodeKind, ["machine", "
 			<Text data-node-label>{label || t("unnamed")}</Text>
 			<Text data-node-machine>{machine}</Text>
 			{folder !== "" && <Text data-node-folder>{folder}</Text>}
-			{status !== null ? (
+			{checking ? (
+				<Text data-node-status>{t("statusChecking")}</Text>
+			) : status !== null ? (
 				<Text data-node-status>{`${t("statusReachable")} · ${status.platform} · ${status.home}`}</Text>
 			) : statusError !== null ? (
 				<Text data-node-status>{`${t("statusUnreachable")}: ${statusError}`}</Text>
 			) : (
 				<Text data-node-status>{t("statusChecking")}</Text>
 			)}
-			<Button data-check onClick={() => void loadStatus()}>
+			{checkedAt !== null && !checking && <Text data-node-checked>{`${t("checkedAt")} ${checkedAt}`}</Text>}
+			<Button data-check pending={checking} onClick={() => void loadStatus()}>
 				{t("check")}
 			</Button>
 			{operate === undefined ? (
