@@ -250,3 +250,47 @@ it("a fleet job with no node cards runs on nothing and answers an empty run", as
 	assert.equal(run?.nodeCount, 0);
 	assert.deepEqual(run?.results, []);
 });
+
+it("redacts common secrets from the audited command", async () => {
+	const { ann, node } = await participant();
+	await k.holding(ann, k.pi, node, async (ref, ctx) => {
+		await ref.run!(
+			{
+				command:
+					"curl -H 'Authorization: Bearer supersecret' 'https://user:pass@example.com/x?token=abc123' password=hunter2",
+				cwd: "/tmp",
+			},
+			ctx,
+		);
+	});
+	const text = readFileSync(auditFile, "utf8");
+	assert.ok(!text.includes("supersecret"));
+	assert.ok(!text.includes("user:pass"));
+	assert.ok(!text.includes("abc123"));
+	assert.ok(!text.includes("hunter2"));
+	assert.match(text, /\[redacted\]/);
+});
+
+it("keeps the audit chain intact when two runs append at the same time", async () => {
+	const { ann, node } = await participant();
+	await k.holding(ann, k.pi, node, async (ref, ctx) => {
+		await Promise.all([ref.run!({ command: "one" }, ctx), ref.run!({ command: "two" }, ctx)]);
+	});
+	const rows = readFileSync(auditFile, "utf8")
+		.trim()
+		.split("\n")
+		.map((l) => JSON.parse(l) as Entry);
+	assert.equal(rows.length, 2);
+	assert.deepEqual(
+		rows.map((r) => r.seq).sort((a, b) => a - b),
+		[1, 2],
+	);
+	for (const e of rows) {
+		assert.equal(
+			e.hash,
+			createHash("sha256")
+				.update([e.prev, e.seq, e.at, e.actor, e.action, e.subject, e.detail].join("\n"))
+				.digest("hex"),
+		);
+	}
+});

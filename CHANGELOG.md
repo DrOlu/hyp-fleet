@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.5] - 2026-12-25
+
+- **Security/audit fixes**: audit appends are serialized with a lock file so concurrent runs keep the chain intact;
+  audit text is one-line and capped; common secrets in commands (bearer tokens, URL credentials, token/password
+  parameters) are redacted before auditing; run timeouts are clamped to 1s–10m.
+- Tests: concurrent runs keep the chain valid, command secrets are redacted.
+
 ## [0.2.4] - 2026-12-24
 
 - Version metadata: `plugin.json` and `package.json` now both read 0.2.4 (0.2.3 left `plugin.json` at 0.2.2). No behavior change beyond workspace-scoped jobs in 0.2.3.
